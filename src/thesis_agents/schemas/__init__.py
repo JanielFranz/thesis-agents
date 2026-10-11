@@ -11,7 +11,11 @@ from thesis_agents.schemas.models import (
     Chapter,
     CriterionScore,
     DocSpec,
+    IntakeTurn,
+    Outline,
+    OutlineSection,
     Review,
+    SectionSpec,
     Verdict,
 )
 
@@ -19,6 +23,10 @@ __all__ = [
     "Chapter",
     "CriterionScore",
     "DocSpec",
+    "IntakeTurn",
+    "Outline",
+    "OutlineSection",
     "Review",
+    "SectionSpec",
     "Verdict",
 ]

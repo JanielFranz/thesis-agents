@@ -1,24 +1,32 @@
-"""The four agent definitions: per-agent model tier, tool scope, guardrail.
+"""The five agent definitions: per-agent model tier, tool scope, guardrail.
 
-This module declares the pipeline's four agents — **Researcher, Writer,
-Reviewer, Judge** — following architecture.md §5. Each agent is built with:
+This module declares the pipeline's four generation agents — **Researcher,
+Writer, Reviewer, Judge** — and the pre-run **Intake** interviewer of ``chat``
+mode, following architecture.md §5. Each agent is built with:
 
 - its **per-agent model tier** resolved through :mod:`config` (never an inlined
   slug) and the feature-2 ``OpenRouterClient.model_for_tier`` wiring, so tier →
   ``OpenAIChatCompletionsModel`` is reused, not re-invented;
 - its **least-privilege tool subset** from the §5 table (only the Researcher
   gets web tools; Reviewer and Judge are read-only; the Writer adds draft
-  writes); every tool carries the code-side pre-tool-call deny gate;
+  writes; the Intake agent has **no tools at all**); every tool carries the
+  code-side pre-tool-call deny gate;
 - its **system prompt loaded from a file** under ``prompts/`` (never an inline
   string, conventions.md §9);
-- the Judge's ``max_turns = 3`` cap (architecture.md §6.7 / §7).
+- the Judge's ``max_turns = 3`` cap (architecture.md §6.7 / §7) and the Intake
+  agent's ``max_turns = 1`` (tool-less: one model request per call).
+
+The Intake agent only ever runs *before* a pipeline run, from
+``core/intake.py`` (architecture.md §2.3); the controller's workflows never
+look it up, so it takes no part in generation. Its tier is the one agent tier
+that is configurable (``INTAKE_TIER``, default ``flash``).
 
 Layering (architecture.md §4): this module imports only from ``adapters/`` and
 ``config`` — never from ``core/`` or ``entrypoints/``. Structured output for the
-Reviewer and Judge is obtained by **prompting the schema** (embedded in their
-prompt files) plus code-side validation in later features — never a native
-``output_type`` that would force unreliable tool-call JSON (architecture.md
-§6.3).
+Reviewer, the Judge and the Intake agent is obtained by **prompting the schema**
+(embedded in their prompt files) plus code-side validation in ``core/`` — never
+a native ``output_type`` that would force unreliable tool-call JSON
+(architecture.md §6.3).
 """
 
 from __future__ import annotations
@@ -37,11 +45,16 @@ from thesis_agents.adapters.tools import (
     build_write_tools,
 )
 
-#: Directory holding the four agent system prompts (architecture.md §3).
+#: Directory holding the five agent system prompts (architecture.md §3).
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 #: The Judge runs under an explicit turn cap (architecture.md §6.7 / §7).
 JUDGE_MAX_TURNS = 3
+
+#: The Intake agent has no tools, so every call is exactly one model request;
+#: the cap makes that explicit, and ``config.max_intake_turns`` (which counts
+#: Intake agent calls) therefore bounds the chat's model requests exactly.
+INTAKE_MAX_TURNS = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,10 +133,37 @@ def build_judge(config: AppConfig, client: OpenRouterClient) -> AgentDefinition:
     )
 
 
+def build_intake(config: AppConfig, client: OpenRouterClient) -> AgentDefinition:
+    """Intake (``config.intake_tier``, default flash): NO tools, max_turns=1.
+
+    The ``chat``-mode interviewer (architecture.md §2.3, §5). It gets no tool at
+    all — a guidelines file is read by the CLI and supplied as message text,
+    never opened by the agent — and replies with ``IntakeTurn`` JSON via its
+    prompt, validated in ``core/intake.py``. A human must confirm its output
+    before anything runs, which is why the cheap tier is the default.
+    """
+    agent = Agent(
+        name="intake",
+        instructions=load_prompt("intake"),
+        model=client.model_for_tier(config.intake_tier),
+        tools=[],
+    )
+    return AgentDefinition(
+        name="intake",
+        tier=config.intake_tier,
+        agent=agent,
+        max_turns=INTAKE_MAX_TURNS,
+    )
+
+
 def build_agents(
     config: AppConfig, client: OpenRouterClient
 ) -> dict[str, AgentDefinition]:
-    """Build all four agent definitions keyed by name (injected client)."""
+    """Build all five agent definitions keyed by name (injected client).
+
+    The four generation agents plus ``intake``. The controller's workflows use
+    only the names they route to; ``intake`` is used by ``core/intake.py``.
+    """
     return {
         definition.name: definition
         for definition in (
@@ -131,15 +171,18 @@ def build_agents(
             build_writer(config, client),
             build_reviewer(config, client),
             build_judge(config, client),
+            build_intake(config, client),
         )
     }
 
 
 __all__ = [
+    "INTAKE_MAX_TURNS",
     "JUDGE_MAX_TURNS",
     "PROMPTS_DIR",
     "AgentDefinition",
     "build_agents",
+    "build_intake",
     "build_judge",
     "build_researcher",
     "build_reviewer",

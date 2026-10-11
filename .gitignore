@@ -16,6 +16,9 @@ htmlcov/
 .env.*
 !.env.example
 
+# Generated artifacts (.docx, review reports, Writer drafts) — architecture §9
+data/output/
+
 # IDE
 .idea/
 .vscode/

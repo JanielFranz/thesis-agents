@@ -247,6 +247,224 @@
         "Unit tests (controller + model mocked, no network, real .env not consulted) assert: a valid --spec/--mode dispatches to the correct mode; an invalid DocSpec is rejected at the boundary with a clear error and no model call is made; a missing --mode triggers the interactive prompt path (stdin mocked).",
         "uv run ruff check . clean; bash init.sh green."
       ]
+    },
+    {
+      "id": 11,
+      "name": "spec_v2",
+      "status": "done",
+      "depends_on": [5],
+      "paths": [
+        "src/thesis_agents/schemas/models.py",
+        "src/thesis_agents/schemas/__init__.py",
+        "tests/unit/test_schemas.py"
+      ],
+      "acceptance": [
+        "DocSpec.docType accepts 'paper' (option 1: the WHOLE paper, all sections) and 'thesis-chapter' (option 2: one chapter produced via the chat). `chapter` becomes optional: required when docType == 'thesis-chapter', allowed to be absent for 'paper' — enforced by a Pydantic model validator (validation only, no other behavior; architecture §4/§8).",
+        "DocSpec gains three OPTIONAL fields with empty defaults so every existing DocSpec JSON still validates unchanged: structure: list[SectionSpec] (required sections, in order), rules: list[str] (deliverable rules the document must obey), context: str (free-text background gathered in the chat). SectionSpec = {heading: str (non-empty), guidance: str = '', targetWords: int | None (>0 when set)}.",
+        "A structured Outline model exists for the Writer's outline: Outline = {sections: list[OutlineSection]} (at least one section), OutlineSection = {heading: str (non-empty), points: list[str], targetWords: int > 0}. It exposes model_json_schema() like the other models.",
+        "An IntakeTurn model exists for the chat agent's structured reply: IntakeTurn = {message: str, isComplete: bool, spec: DocSpec | None}; isComplete=true requires spec to be present (model validator).",
+        "Unit tests assert concrete field values for: a legacy thesis-chapter spec (no new fields) still parses; a 'paper' spec without `chapter` parses; a 'thesis-chapter' spec without `chapter` raises ValidationError; a spec with structure/rules/context parses to the expected values; an Outline with zero sections and a SectionSpec with targetWords=0 raise ValidationError; IntakeTurn(isComplete=true, spec=None) raises ValidationError.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 12,
+      "name": "structure_verify",
+      "status": "done",
+      "depends_on": [7, 11],
+      "paths": [
+        "src/thesis_agents/core/verify.py",
+        "tests/unit/test_verify.py"
+      ],
+      "acceptance": [
+        "verify_required_structure(verdict, draft, spec) in core/verify.py checks, in code, that every spec.structure heading appears as a Markdown heading (#, ##, or ###) in the draft, in the required order (comparison normalized: case, surrounding whitespace, and leading section numbering like '1.' / '2.3' ignored). An empty spec.structure always passes.",
+        "Any missing or out-of-order required heading VOIDS the verdict exactly like the quote check (architecture §6.4): approved forced to false, a reason naming each missing/out-of-order heading appended. It returns the adjusted typed Verdict, never free text, and never flips a rejected verdict to approved.",
+        "Existing verify_verdict_quotes() behavior and tests are unchanged.",
+        "Unit tests assert: all required headings present in order keeps an approved verdict approved; a missing heading voids it with that heading named in reasons; out-of-order headings void it; numbering/case differences ('## 2. Methodology' vs required 'methodology') still match; empty structure is a no-op; an already-rejected verdict stays rejected.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 13,
+      "name": "paper_pipeline",
+      "status": "done",
+      "depends_on": [9, 11, 12],
+      "paths": [
+        "src/thesis_agents/core/controller.py",
+        "config.py",
+        "prompts/writer.md",
+        "prompts/reviewer.md",
+        "prompts/judge.md",
+        "tests/unit/test_controller.py"
+      ],
+      "acceptance": [
+        "create_mode(spec, ...) generates the FULL document for docType 'paper' (every section, not one chapter) and still works for 'thesis-chapter'. Flow: Researcher -> Writer(outline as structured Outline JSON, parsed + validated via the existing prompt-the-schema + code-side validation + bounded retry pattern) -> Writer drafts ONE SECTION PER CALL in outline order (each call gets the spec, the full outline, the research notes, and the already-written sections) -> Writer writes the APA reference list as a separate call from the assembled body + research notes -> the controller assembles '# <title>' + sections + references IN CODE.",
+        "If spec.structure is non-empty, the outline's section headings must equal the required headings in order (same normalization as verify_required_structure); a mismatch is fed back and the outline retried (bounded); if still mismatched after the retries, the controller substitutes the required headings (keeping the Writer's points where headings match) so the draft always follows the mandated structure. This is routing in code, not trust in the model.",
+        "Revision is per section, never a whole-document rewrite (prevents long papers silently shrinking): on a Reviewer or Judge rejection, each section is revised in its own Writer call given the full feedback, then the reference list is regenerated and the document re-assembled in code. MAX_REVIEW_PASSES / MAX_JUDGE_RETRIES integer caps are unchanged; a final Judge rejection still completes, renders, and records the unapproved verdict — unattended, no stdin (architecture §6.1/§6.2).",
+        "spec.rules, spec.structure and spec.context reach the Writer, Reviewer and Judge prompts (the spec JSON block plus an explicit instruction to obey every rule and required section); prompts/ files are updated accordingly — no inline system prompts.",
+        "Every Judge verdict passes BOTH verify_verdict_quotes() AND verify_required_structure() (plus the recomputed thresholds) before it can count as an approval; review_mode also applies verify_required_structure() when the spec has a structure.",
+        "One run_id per run threaded through every run_agent() call (unchanged); any new tunables (e.g. outline retry cap) live in config.py with env overrides and safe defaults.",
+        "Unit tests (all agents + model client mocked, no network) assert: a 3-section 'paper' outline produces exactly 3 section-draft calls + 1 references call and an assembled draft containing all 3 headings in order; per-section revision issues one Writer call per section per rejection and the caps are not exceeded; an outline that ignores spec.structure is retried and finally replaced by the required headings; a verdict on a draft missing a required heading is not approved; the legacy thesis-chapter flow, shared run_id, unapproved-after-cap completion, and fabricated-quote rejection still hold; review_mode still never calls the Writer.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 14,
+      "name": "intake_chat",
+      "status": "done",
+      "depends_on": [3, 11],
+      "paths": [
+        "src/thesis_agents/core/intake.py",
+        "src/thesis_agents/agents.py",
+        "prompts/intake.md",
+        "config.py",
+        ".env.example",
+        "tests/conftest.py",
+        "tests/unit/test_intake.py",
+        "tests/unit/test_agent_definitions.py",
+        "tests/unit/test_config.py"
+      ],
+      "acceptance": [
+        "A fifth agent, 'intake', is defined in agents.py: model tier from config (INTAKE_TIER, default 'flash' — the human confirms its output, so the cheap tier is the backstopped choice), system prompt in prompts/intake.md, and NO tools (least privilege: guidelines file content is supplied as message text by the CLI, never read by the agent). The existing four agents are unchanged.",
+        "prompts/intake.md instructs an interviewer for a university deliverable (a thesis chapter): ask focused follow-up questions about the chapter, its required structure/sections, the university's rules, audience, language, length and citation style; when it has enough, return isComplete=true with a full DocSpec (docType 'thesis-chapter', structure/rules/context filled). Every reply is IntakeTurn JSON (prompted schema + code-side validation, never native tool-call JSON — architecture §6.3).",
+        "core/intake.py exposes run_intake(client, config, *, ask_user, show, agents=None) -> DocSpec | None. ask_user(prompt) -> str and show(text) -> None are INJECTED callables (core stays free of stdin/print). Each turn sends the full transcript to the intake agent via run_agent() (one run_id for the whole chat; logged/traced like other stages) and validates the reply as IntakeTurn with bounded retries.",
+        "When the agent returns isComplete=true, run_intake shows a human-readable summary of the proposed spec (title, chapter, sections in order, rules, target words, language, citation style) and asks for explicit confirmation: 'yes' returns the DocSpec; any other text is treated as a correction and the chat continues. The user can also type '/quit' to abort (returns None).",
+        "The chat is bounded by config.max_intake_turns (env-overridable, safe default); reaching the cap without confirmation returns None — never loops forever. No pipeline stage runs from inside run_intake.",
+        "Unit tests (model client mocked, ask_user/show fakes, no network) assert: a scripted chat that completes and is confirmed returns a DocSpec with the expected structure/rules; a correction after the summary sends the correction to the agent and continues; '/quit' returns None; the turn cap returns None after exactly max_intake_turns agent calls; an unparseable agent reply is retried; the intake agent has the configured tier and zero tools.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 15,
+      "name": "cli_two_options",
+      "status": "done",
+      "depends_on": [10, 13, 14],
+      "paths": [
+        "src/thesis_agents/entrypoints/cli.py",
+        "config.py",
+        ".env.example",
+        "tests/conftest.py",
+        "tests/unit/test_cli.py",
+        "tests/unit/test_config.py"
+      ],
+      "acceptance": [
+        "--mode accepts create | chat | review. If omitted, an interactive menu is shown: '1) Generate the paper from a spec file (create)  2) Chat to define a deliverable (chat)  3) Review an existing document (review)'. create and review behave exactly as before (create now produces the full paper via feature 13). --spec is required for create and review, NOT for chat.",
+        "chat mode runs run_intake() with ask_user/show bound to stdin/stdout. A user line '/file <path>' attaches a guidelines file: only .md / .txt are accepted, any path whose name contains '.env' or that resolves under data/output/ is refused, and the file text is sent to the chat as a message labelled with the file name; unreadable/unsupported files print a clear message and the chat continues.",
+        "On confirmation, the confirmed DocSpec is written as JSON to config.specs_dir (env-overridable, default data/specs/) as <slug>.json so it can be re-run later with --mode create --spec; then create_mode runs UNATTENDED with that spec and the output path + verdict are printed. If run_intake returns None, the CLI prints that nothing was generated and exits non-zero without calling create_mode.",
+        "Human interaction remains pre-run only (updated architecture §6.2): mode selection and, in chat mode, the intake conversation ending in explicit confirmation. Once create_mode starts, no stdin is read. The entrypoint still holds no routing logic beyond mode selection.",
+        "Unit tests (controller, intake and model mocked, no network, real .env not consulted, tmp_path for specs_dir) assert: --mode chat dispatches to run_intake then create_mode with the confirmed spec and writes the spec JSON to specs_dir; chat returning None makes no create_mode call and returns a non-zero code; '/file' with a .md file sends its text, with a .pdf or a .env path is refused; --mode create without --spec is rejected; the interactive menu maps 1/2/3 to create/chat/review.",
+        "Carry-forwards from progress/review_intake_chat.md (feature 14 review), each with a unit test unless stated: (a) a '/file' attachment reaches the chat as core.intake.format_attachment(name, text), never as bare file text — a test attaches a file whose whole content is 'yes' at the confirmation prompt and asserts nothing is confirmed; (b) end of input (stdin closed) at the chat prompt aborts like '/quit' — no EOFError escapes, create_mode is not called, the exit code is non-zero; (c) attached files are read as strict UTF-8 and capped in size by a config.py value (env-overridable, safe default, listed in CONFIG_ENV_VARS and documented in .env.example) — an undecodable or oversized file prints a clear message and the chat continues; (d) a model-backend failure during the chat is caught by its specific exception type(s) (never a bare 'except Exception'), prints a clear message and exits non-zero without calling create_mode; (e) the '/file' behaviour matches what prompts/intake.md tells the user, and help/menu text no longer says 'thesis chapter' for create mode (create = the whole paper).",
+        "Ctrl-C at the chat prompt ends the process promptly, without needing a further Enter: the CLI's ask_user is interruptible (ruling 2 of progress/review_intake_chat.md; core/intake.py is not changed for this). Evidence is a measured run on the current platform (signal sent to a process blocked at the prompt, exit code and elapsed time recorded in progress/current.md together with the variant chosen); say explicitly which platforms were NOT run.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 16,
+      "name": "pipeline_hardening",
+      "status": "done",
+      "depends_on": [
+        12,
+        13
+      ],
+      "paths": [
+        "src/thesis_agents/schemas/models.py",
+        "src/thesis_agents/core/verify.py",
+        "src/thesis_agents/core/controller.py",
+        "config.py",
+        ".env.example",
+        "tests/conftest.py",
+        "tests/unit/test_schemas.py",
+        "tests/unit/test_verify.py",
+        "tests/unit/test_controller.py",
+        "tests/unit/test_config.py"
+      ],
+      "acceptance": [
+        "Follow-up to progress/review_paper_pipeline.md observations 1-6 and 8. Multilingual reference section: a required spec.structure section whose heading is a reference-list heading — English OR Spanish at minimum (References, Bibliography, Works Cited, Reference List, Referencias, Referencias bibliográficas, Bibliografía, Obras citadas), compared case- and accent-insensitively via the shared heading normalization — is NEVER drafted as a body section; the controller-generated APA list is emitted under THAT section's exact heading at THAT section's required position. The final draft contains exactly one reference-list section, and verify_required_structure still passes.",
+        "When spec.structure has no reference section, the appended reference heading is chosen from spec.language (Spanish, e.g. 'es'/'es-PE'/'Spanish'/'español' -> 'Referencias'; otherwise 'References'), unless REFERENCES_HEADING is explicitly set in the environment, which always wins.",
+        "Headings are plain at the spec boundary: SectionSpec.heading strips leading '#' markers, ATX closing '#'s, and wrapping emphasis ('**x**', '*x*', '__x__', '_x_') plus surrounding whitespace; a heading that is empty after stripping raises ValidationError. Outline section headings get the same treatment, so the controller never writes '## **Methods**' or '## ## Results'.",
+        "verify.py exposes a public normalize_heading() (the private name may remain as an alias); controller.py imports the public name — no cross-module private import remains.",
+        "Empty section guard: a Writer section draft or section revision whose body is empty/whitespace after cleaning is re-requested once (bounded; cap in config.py, env-overridable, safe default) before being accepted; caps on review/judge loops are unaffected.",
+        "On a total outline-parse failure with no spec.structure, a paper's single fallback section uses FALLBACK_SECTION_HEADING, never spec.title (no '# T' followed by '## T').",
+        "Tests are hermetic: fixtures that build AppConfig pin every tunable they assert on (e.g. references_heading, max_outline_retries) or clear the relevant env vars with monkeypatch, so exporting REFERENCES_HEADING / MAX_OUTLINE_RETRIES / other tunables in the shell cannot change test outcomes.",
+        ".env.example documents (names + defaults, commented out, no values for secrets) EVERY environment variable config.py reads, including those added in features 13 and 16.",
+        "Unit tests (model client mocked, no network) assert: spec structure [Introducción, Metodología, Referencias] yields exactly 2 section-draft calls + 1 references call and a draft whose headings are exactly [Introducción, Metodología, Referencias] in order with one reference list; 'Referencias bibliográficas' and 'BIBLIOGRAFÍA' are recognized; a Spanish spec without structure gets '## Referencias'; REFERENCES_HEADING env override wins; SectionSpec('**Methods**') -> 'Methods', '## Results ##' -> 'Results', '**' -> ValidationError; an empty Writer body triggers exactly one re-request; the paper fallback heading is not the title; running the suite with REFERENCES_HEADING and MAX_OUTLINE_RETRIES exported to non-default values still passes.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 17,
+      "name": "heading_numbering",
+      "status": "pending",
+      "depends_on": [
+        16
+      ],
+      "paths": [
+        "src/thesis_agents/core/verify.py",
+        "src/thesis_agents/core/controller.py",
+        "src/thesis_agents/schemas/models.py",
+        "src/thesis_agents/core/intake.py",
+        "tests/unit/test_verify.py",
+        "tests/unit/test_controller.py",
+        "tests/unit/test_schemas.py",
+        "tests/unit/test_intake.py"
+      ],
+      "acceptance": [
+        "Carry-forward from progress/review_intake_chat.md (ruling 3): the controller's JSON extractor gets a public name (the private name may remain as an alias) and core/intake.py imports the public one, so no private cross-module import remains in core/. Behaviour is unchanged; the only edit allowed in core/intake.py and tests/unit/test_intake.py is the import of the renamed helper.",
+        "Follow-up to the re-review observations in progress/review_pipeline_hardening.md. normalize_heading() also ignores a leading ROMAN section number when it is followed by a delimiter ('.', ')', ':' or ' -'/' –'), e.g. 'I. INTRODUCCIÓN', 'VI. Referencias bibliográficas', 'IV) Resultados' — so Peruvian-style Roman-numbered headings match their un-numbered required headings in both verify_required_structure and the controller's outline comparison. A Roman-looking token WITHOUT a delimiter is never stripped ('I am', 'Vida útil', 'Mix design', 'Civil works', 'DCL' as a word).",
+        "Reference-alias equivalence in the outline comparison: when spec.structure requires a reference-list section, a Writer outline section using ANY recognized reference alias (e.g. 'References' against required 'Referencias') counts as matching that slot, so no outline retries are wasted; the final draft still carries the spec's exact heading.",
+        "The single-section fallback heading is language-derived (Spanish -> 'Desarrollo', otherwise the existing FALLBACK_SECTION_HEADING), using the same Spanish-language detection as the reference heading; 'Esp.' (trailing dot) is recognized as Spanish.",
+        "No behaviour approved in features 12/13/16 regresses: extra draft headings still never cause a false void, and the Roman rule can only turn a false FAIL into a PASS, never admit a draft that lacks a required heading (add a test proving a genuinely missing heading is still reported).",
+        "Unit tests assert: 'I. INTRODUCCIÓN' / 'VI. REFERENCIAS BIBLIOGRÁFICAS' satisfy required ['Introducción', 'Referencias bibliográficas']; the no-delimiter words above are left intact; an outline ['Introducción', 'References'] against required ['Introducción', 'Referencias'] is accepted on the FIRST outline call (exactly one outline call) and the draft ends with '## Referencias'; a Spanish paper's fallback section is headed 'Desarrollo'; 'Esp.' -> Spanish.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 18,
+      "name": "token_limits",
+      "status": "pending",
+      "depends_on": [2, 3, 14, 15],
+      "paths": [
+        "src/thesis_agents/adapters/openrouter.py",
+        "src/thesis_agents/agents.py",
+        "src/thesis_agents/entrypoints/cli.py",
+        "config.py",
+        ".env.example",
+        "tests/conftest.py",
+        "tests/unit/test_openrouter_client.py",
+        "tests/unit/test_agent_definitions.py",
+        "tests/unit/test_cli.py",
+        "tests/unit/test_config.py"
+      ],
+      "acceptance": [
+        "Added by the leader from progress/review_intake_chat.md (ruling 6, measured at the wire): today no model request carries a token limit for any of the five agents, which conventions §4 forbids ('always set token limits / stop conditions explicitly; never rely on provider defaults'). After this feature, EVERY model request made through adapters/openrouter.py carries an explicit output-token limit.",
+        "The limit comes from config.py only: one value per agent (researcher, writer, reviewer, judge, intake), each env-overridable with a safe default, validated as a positive integer at load (an invalid value fails load_config() loudly), listed in CONFIG_ENV_VARS and documented in .env.example. No limit is written inline in agents.py or the adapter.",
+        "The defaults are justified in progress/impl_token_limits.md per agent: against the output limits of the configured model slugs (state the source, and say plainly if a slug's limit could not be confirmed), and against what the pipeline asks of each agent — the largest section the Writer may be asked to draft in one call must fit, and on reasoning models the reasoning tokens count against the limit. No default may shorten output in any flow the current unit tests exercise.",
+        "Truncation is observable, not silent: when a response ends because the limit was reached (finish reason 'length'), the adapter logs a structured warning (stage, agent, limit) and the typed StageResult exposes it as a boolean. The controller's routing is NOT changed in this feature. If the SDK does not expose the finish reason through the path the adapter uses, stop and report that instead of guessing.",
+        "Unit tests (HTTP/model faked in-process, no network, no real model) assert: for each of the five agents the request carries that agent's configured limit; an env override changes the value sent; an invalid override fails load_config(); a response that ended on the limit sets the StageResult flag and logs the warning, and a normal response does not.",
+        "Typed backend error (carry-forward 1 of progress/review_cli_two_options.md): adapters/openrouter.py wraps what the SDK run raises for a failed model call into ONE typed error exported by the adapter (original exception chained, stage and agent recorded, structured error log per conventions §5). It covers the connection/timeout/HTTP-status errors, the SDK's own run failures, an empty or invalid JSON body, and a 200 response whose body is not a chat-completion object (today a bare AttributeError). A defect in our own code (e.g. the SDK's UserError) is NOT wrapped. entrypoints/cli.py then catches that one type and no longer imports openai or agents.exceptions; chat mode keeps its clear message + exit 1, and create/review report a backend failure the same way instead of a traceback. Unit tests cover each failure kind at the adapter and the CLI's handling in all three modes.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
+    },
+    {
+      "id": 19,
+      "name": "output_naming",
+      "status": "pending",
+      "depends_on": [8, 13, 15],
+      "paths": [
+        "src/thesis_agents/adapters/formats/__init__.py",
+        "src/thesis_agents/core/controller.py",
+        "src/thesis_agents/entrypoints/cli.py",
+        "tests/unit/test_formats.py",
+        "tests/unit/test_controller.py",
+        "tests/unit/test_cli.py"
+      ],
+      "acceptance": [
+        "Added by the leader from progress/impl_cli_two_options.md §11 and progress/review_cli_two_options.md (carry-forward 3, observation 2). Today create_mode names its output from the title alone, and a chat spec's title is the thesis title, so generating chapter 3 replaces chapter 2's .docx. After this feature the rendered document of a spec that has a chapter carries the chapter number in its file name (<title-slug>-chapter-<n>.docx); a spec without a chapter keeps the title-only name. A chat-mode spec file and the document generated from it share the same stem.",
+        "slugify() transliterates accented Latin letters instead of dropping them ('deserción' -> 'desercion', 'año' -> 'ano'), stdlib only. A title that leaves no usable characters gets a non-empty, deterministic stem that differs for different titles (no two such titles collide on the same file). The stem is capped at a length that is safe as a file name on Linux, macOS and Windows, with the chapter suffix preserved.",
+        "review mode's report naming (review-report-<name>) changes only by the accent rule. No other behaviour approved in features 8, 13 or 15 regresses.",
+        "Unit tests assert: two chapters with the same title render to two different paths and both files exist afterwards; the accent cases above; two symbol-only titles get different stems; an over-long title is capped and still ends with its chapter suffix; in chat mode the saved spec's stem equals the rendered document's stem.",
+        "uv run ruff check . clean; bash init.sh green."
+      ]
     }
   ]
 }

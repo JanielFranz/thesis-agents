@@ -40,6 +40,8 @@ DEFAULT_PRICE_OUTPUT_PER_MTOK = 0.0
 TIER_PRO = "pro"
 TIER_FLASH = "flash"
 TIER_QWEN_PLUS = "qwen_plus"
+#: Every configured tier name (the keys of ``AppConfig.models_by_tier()``).
+KNOWN_TIERS: tuple[str, ...] = (TIER_PRO, TIER_FLASH, TIER_QWEN_PLUS)
 
 #: OpenRouter's OpenAI-compatible gateway (stack.model_provider.base_url).
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -48,6 +50,50 @@ DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 #: instructions to the model.
 DEFAULT_MAX_REVIEW_PASSES = 2
 DEFAULT_MAX_JUDGE_RETRIES = 2
+
+#: How many extra times the Writer's outline is re-requested when its section
+#: headings do not equal ``DocSpec.structure`` (architecture.md §2.1). After the
+#: cap the controller substitutes the required headings itself, in code.
+DEFAULT_MAX_OUTLINE_RETRIES = 2
+
+#: Headings the controller writes above the generated reference list when the
+#: outline has no reference-list section of its own (architecture.md §2.1):
+#: chosen from ``DocSpec.language`` — Spanish gets
+#: ``DEFAULT_REFERENCES_HEADING_ES``, every other language
+#: ``DEFAULT_REFERENCES_HEADING`` — unless ``REFERENCES_HEADING`` is explicitly
+#: set in the environment, which always wins (``AppConfig.references_heading``
+#: is ``None`` when it is not set).
+DEFAULT_REFERENCES_HEADING = "References"
+DEFAULT_REFERENCES_HEADING_ES = "Referencias"
+
+#: How many extra times a Writer section draft or section revision whose body is
+#: empty once cleaned is re-requested before it is accepted (architecture.md
+#: §2.1). Bounded and independent of the review/judge loop caps.
+DEFAULT_MAX_EMPTY_SECTION_RETRIES = 1
+
+#: Chat mode (architecture.md §2.3, §5): the model tier of the tool-less Intake
+#: interviewer. The cheap tier is the default because a human must explicitly
+#: confirm the Intake agent's output before anything runs.
+DEFAULT_INTAKE_TIER = TIER_FLASH
+
+#: Chat mode: hard cap on the Intake conversation (architecture.md §6.2). It
+#: counts every Intake agent call — one model request each, re-requests after
+#: an unparseable reply included — so the chat always ends in bounded time and
+#: cost. (An empty user input is never sent to the agent but uses up a turn
+#: too, which keeps the loop bounded whatever the input source returns.)
+#: Reaching the cap without a confirmation yields no DocSpec.
+DEFAULT_MAX_INTAKE_TURNS = 30
+
+#: Chat mode: the largest guidelines file ``/file <path>`` may attach, in bytes
+#: (architecture.md §2.3). The whole transcript — every attachment included — is
+#: sent again on each Intake call, up to ``MAX_INTAKE_TURNS`` times, so an
+#: attachment's size is paid for on every turn and counts against the model's
+#: context window. 100 kB is an estimated 25,000-35,000 tokens of Spanish or
+#: English text (at 3-4 bytes per token): room for a long guidelines document.
+#: The context windows of the configured model slugs are not confirmed, so the
+#: default is deliberately modest; raise it once they are. A larger file is
+#: refused by the CLI with a message, and the chat continues.
+DEFAULT_MAX_ATTACHMENT_BYTES = 100_000
 
 #: Per-stage turn cap default (architecture.md §6.7); the Judge stage overrides
 #: this to 3 in its own definition.
@@ -67,6 +113,57 @@ OPENROUTER_API_KEY_ENV = "OPENROUTER_API_KEY"
 #: overrides the directory.
 TRACE_DIR_ENV = "THESIS_TRACE_DIR"
 TRACE_ENABLED_ENV = "THESIS_TRACE_ENABLED"
+
+#: Explicit reference-heading override; unset/empty means "derive from the
+#: DocSpec language" (see DEFAULT_REFERENCES_HEADING).
+REFERENCES_HEADING_ENV = "REFERENCES_HEADING"
+
+#: Chat-mode overrides: the Intake agent's model tier and the conversation cap.
+INTAKE_TIER_ENV = "INTAKE_TIER"
+MAX_INTAKE_TURNS_ENV = "MAX_INTAKE_TURNS"
+
+#: Chat-mode overrides: the size cap of a ``/file`` attachment, and the folder
+#: the CLI saves confirmed DocSpecs to (architecture.md §3.1, ``data/specs/``).
+MAX_ATTACHMENT_BYTES_ENV = "MAX_ATTACHMENT_BYTES"
+SPECS_DIR_ENV = "SPECS_DIR"
+
+#: Every environment variable :func:`load_config` reads — documented one by one
+#: in ``.env.example`` (a unit test keeps the two in sync, and another proves
+#: this list is complete). The test suite clears all of them so a value exported
+#: in the developer's shell can never change a test outcome.
+CONFIG_ENV_VARS: tuple[str, ...] = (
+    OPENROUTER_API_KEY_ENV,
+    "OPENROUTER_BASE_URL",
+    "OPENROUTER_MODEL_PRO",
+    "OPENROUTER_MODEL_FLASH",
+    "OPENROUTER_MODEL_QWEN_PLUS",
+    "OPENROUTER_PRICE_PRO_INPUT",
+    "OPENROUTER_PRICE_PRO_OUTPUT",
+    "OPENROUTER_PRICE_FLASH_INPUT",
+    "OPENROUTER_PRICE_FLASH_OUTPUT",
+    "OPENROUTER_PRICE_QWEN_PLUS_INPUT",
+    "OPENROUTER_PRICE_QWEN_PLUS_OUTPUT",
+    "REQUEST_TIMEOUT_S",
+    "MAX_TURNS",
+    "MAX_REVIEW_PASSES",
+    "MAX_JUDGE_RETRIES",
+    "MAX_OUTLINE_RETRIES",
+    "MAX_EMPTY_SECTION_RETRIES",
+    MAX_INTAKE_TURNS_ENV,
+    INTAKE_TIER_ENV,
+    MAX_ATTACHMENT_BYTES_ENV,
+    REFERENCES_HEADING_ENV,
+    "ROOT_DIR",
+    "DATA_DIR",
+    "SOURCE_OF_TRUTH_DIR",
+    "SOURCES_DIR",
+    "INPUT_DIR",
+    SPECS_DIR_ENV,
+    "OUTPUT_DIR",
+    "DRAFTS_DIR",
+    TRACE_ENABLED_ENV,
+    TRACE_DIR_ENV,
+)
 
 
 class ConfigError(RuntimeError):
@@ -92,6 +189,9 @@ class AppConfig:
     source_of_truth_dir: Path
     sources_dir: Path
     input_dir: Path
+    #: Where the CLI saves the DocSpecs confirmed in ``chat`` mode. Written by
+    #: the CLI only; no agent reads or writes it.
+    specs_dir: Path
     output_dir: Path
     drafts_dir: Path
     #: Per-run trace directory, or ``None`` when tracing is disabled.
@@ -110,6 +210,21 @@ class AppConfig:
     max_turns: int
     max_review_passes: int
     max_judge_retries: int
+    max_outline_retries: int
+    max_empty_section_retries: int
+
+    # chat mode (architecture.md §2.3, §5)
+    #: Model tier of the Intake agent — always one of the configured tiers.
+    intake_tier: str
+    #: Hard cap on Intake agent calls in one chat (see DEFAULT_MAX_INTAKE_TURNS).
+    max_intake_turns: int
+    #: Largest ``/file`` attachment the chat accepts, in bytes.
+    max_attachment_bytes: int
+
+    # document assembly (architecture.md §2.1)
+    #: The explicit ``REFERENCES_HEADING`` override, or ``None`` when it is not
+    #: set — then the controller derives the heading from ``DocSpec.language``.
+    references_heading: str | None
 
     def models_by_tier(self) -> dict[str, str]:
         """Map each configured tier name to its model slug (never inline slugs)."""
@@ -148,6 +263,18 @@ def _env_str(name: str, default: str) -> str:
     return value if value is not None and value != "" else default
 
 
+def _env_optional_str(name: str) -> str | None:
+    """The stripped value of ``name``, or ``None`` when unset or blank.
+
+    Distinguishes "explicitly set" from "use the default", so a caller can
+    derive its own default (e.g. from the document's language).
+    """
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return None
+    return value.strip()
+
+
 def _env_path(name: str, default: Path) -> Path:
     value = os.environ.get(name)
     return Path(value).expanduser() if value else default
@@ -178,6 +305,22 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a number, got {value!r}") from exc
+
+
+def _env_tier(name: str, default: str) -> str:
+    """A model tier name read from ``name`` (trimmed, case-insensitive).
+
+    Raises :class:`ConfigError` for a value that is not a configured tier, so a
+    typo fails loudly at startup instead of when the agent is first built.
+    """
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    tier = value.strip().lower()
+    if tier not in KNOWN_TIERS:
+        known = ", ".join(KNOWN_TIERS)
+        raise ConfigError(f"{name} must be one of: {known}; got {value!r}")
+    return tier
 
 
 def _env_price(prefix: str) -> ModelPrice:
@@ -229,6 +372,7 @@ def load_config() -> AppConfig:
         ),
         sources_dir=_env_path("SOURCES_DIR", data_dir / "sources"),
         input_dir=_env_path("INPUT_DIR", data_dir / "input"),
+        specs_dir=_env_path(SPECS_DIR_ENV, data_dir / "specs"),
         output_dir=output_dir,
         drafts_dir=_env_path("DRAFTS_DIR", output_dir / "drafts"),
         trace_dir=trace_dir,
@@ -244,4 +388,16 @@ def load_config() -> AppConfig:
         max_turns=_env_int("MAX_TURNS", DEFAULT_MAX_TURNS),
         max_review_passes=_env_int("MAX_REVIEW_PASSES", DEFAULT_MAX_REVIEW_PASSES),
         max_judge_retries=_env_int("MAX_JUDGE_RETRIES", DEFAULT_MAX_JUDGE_RETRIES),
+        max_outline_retries=_env_int(
+            "MAX_OUTLINE_RETRIES", DEFAULT_MAX_OUTLINE_RETRIES
+        ),
+        max_empty_section_retries=_env_int(
+            "MAX_EMPTY_SECTION_RETRIES", DEFAULT_MAX_EMPTY_SECTION_RETRIES
+        ),
+        intake_tier=_env_tier(INTAKE_TIER_ENV, DEFAULT_INTAKE_TIER),
+        max_intake_turns=_env_int(MAX_INTAKE_TURNS_ENV, DEFAULT_MAX_INTAKE_TURNS),
+        max_attachment_bytes=_env_int(
+            MAX_ATTACHMENT_BYTES_ENV, DEFAULT_MAX_ATTACHMENT_BYTES
+        ),
+        references_heading=_env_optional_str(REFERENCES_HEADING_ENV),
     )
