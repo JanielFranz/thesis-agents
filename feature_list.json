@@ -394,7 +394,7 @@
     {
       "id": 17,
       "name": "heading_numbering",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         16
       ],
@@ -410,7 +410,7 @@
       ],
       "acceptance": [
         "Carry-forward from progress/review_intake_chat.md (ruling 3): the controller's JSON extractor gets a public name (the private name may remain as an alias) and core/intake.py imports the public one, so no private cross-module import remains in core/. Behaviour is unchanged; the only edit allowed in core/intake.py and tests/unit/test_intake.py is the import of the renamed helper.",
-        "Follow-up to the re-review observations in progress/review_pipeline_hardening.md. normalize_heading() also ignores a leading ROMAN section number when it is followed by a delimiter ('.', ')', ':' or ' -'/' –'), e.g. 'I. INTRODUCCIÓN', 'VI. Referencias bibliográficas', 'IV) Resultados' — so Peruvian-style Roman-numbered headings match their un-numbered required headings in both verify_required_structure and the controller's outline comparison. A Roman-looking token WITHOUT a delimiter is never stripped ('I am', 'Vida útil', 'Mix design', 'Civil works', 'DCL' as a word).",
+        "Follow-up to the re-review observations in progress/review_pipeline_hardening.md. normalize_heading() also ignores a leading ROMAN section number when it is followed by a delimiter ('.', ')', ':', ' -'/' –', or the dot-dash '.-' common in Peruvian documents — the dot-dash is accepted after an Arabic number too, '1.- Introducción'), e.g. 'I. INTRODUCCIÓN', 'I.- INTRODUCCIÓN', 'VI. Referencias bibliográficas', 'IV) Resultados' — so Peruvian-style Roman-numbered headings match their un-numbered required headings in both verify_required_structure and the controller's outline comparison. A Roman-looking token WITHOUT a delimiter is never stripped ('I am', 'Vida útil', 'Mix design', 'Civil works', 'DCL' as a word).",
         "Reference-alias equivalence in the outline comparison: when spec.structure requires a reference-list section, a Writer outline section using ANY recognized reference alias (e.g. 'References' against required 'Referencias') counts as matching that slot, so no outline retries are wasted; the final draft still carries the spec's exact heading.",
         "The single-section fallback heading is language-derived (Spanish -> 'Desarrollo', otherwise the existing FALLBACK_SECTION_HEADING), using the same Spanish-language detection as the reference heading; 'Esp.' (trailing dot) is recognized as Spanish.",
         "No behaviour approved in features 12/13/16 regresses: extra draft headings still never cause a false void, and the Roman rule can only turn a false FAIL into a PASS, never admit a draft that lacks a required heading (add a test proving a genuinely missing heading is still reported).",

@@ -67,7 +67,12 @@ _MARKUP_ONLY_CHARS = "#*_"
 #: A leading section enumerator and the text after it: Arabic ``1`` / ``1.`` /
 #: ``2.3`` / ``2.3.`` / ``1)`` or Roman ``IV.`` / ``IV)`` (Roman needs the
 #: ``.``/``)`` so a word such as "I" or "Mix" is never taken for a number).
-_ENUMERATED_RE = re.compile(r"^((?:\d+(?:\.\d+)*[.)]?|[IVXLCDMivxlcdm]+[.)])\s+)(.+)$")
+#: A hyphen / en dash may follow the enumerator — the dot-dash numbering
+#: ``1.-`` / ``IV.-`` (also ``1 -``, ``IV. -``), which the heading comparison
+#: reads as part of the number.
+_ENUMERATED_RE = re.compile(
+    r"^((?:\d+(?:\.\d+)*[.)]?|[IVXLCDMivxlcdm]+[.)])(?:\s*[-–])?\s+)(.+)$"
+)
 
 
 def _unwrap_emphasis(text: str) -> str:
@@ -115,7 +120,9 @@ def plain_heading(text: str) -> str:
        so ``**a** and **b**`` is left intact);
     5. likewise one emphasis pair wrapping everything after a leading section
        enumerator (``1. **Introducción**`` → ``1. Introducción``,
-       ``IV. _Resultados_`` → ``IV. Resultados``); the enumerator stays.
+       ``IV. _Resultados_`` → ``IV. Resultados``, and with the dot-dash
+       numbering ``I.- **Resultados**`` → ``I.- Resultados``); the enumerator
+       stays.
 
     A heading made only of markup characters (``**``, ``##``, ``_``) yields
     ``""``. The controller and the structure gate apply this same function to

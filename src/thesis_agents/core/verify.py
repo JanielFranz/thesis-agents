@@ -35,7 +35,10 @@ check** (architecture §6.4): when ``spec.structure`` is non-empty, every requir
 ``###``) in ``draft``, in the required order. Headings are compared after
 :func:`normalize_heading` — the public, shared heading rule (whitespace, case,
 accents/diacritics and a leading section number such as ``1.`` / ``2.3`` /
-``2.3.`` are ignored); the controller imports the same function. Draft heading
+``2.3.`` / ``1.-``, or a Roman one followed by a delimiter such as ``IV.`` /
+``IV)`` / ``IV:`` / ``IV -`` / ``IV.-``, are ignored); the controller imports
+the same function.
+Draft heading
 text is first made plain (``plain_heading``: closing ``#`` run, wrapping
 emphasis), the same rule the spec boundary applies. Extra draft
 headings (subsections, additional sections) are allowed between and around the
@@ -79,6 +82,31 @@ _HEADING_RE = re.compile(r"^#{1,3}\s+(.*)$")
 #: bare number such as "1." intact, and requiring "." or whitespace after the
 #: digits keeps words like "3d reconstruction" intact.
 _SECTION_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*(?:\.\s*|\s+)(?=\S)")
+
+#: A hyphen or en dash left at the very start, followed by whitespace and text.
+#: It is what :data:`_SECTION_NUMBER_RE` leaves of the dot-dash numbering
+#: "1.- Introducción" (also of "1. - x" and "1 - x"): "- introduccion". Applied
+#: after the Arabic step, whether or not that step matched — a heading written
+#: "- x" has that same key already (see :func:`normalize_heading`).
+_LEADING_DASH_RE = re.compile(r"^[-–]\s+(?=\S)")
+
+#: A leading ROMAN section number ("I.", "IV)", "VI:", "II -", "III –", "I.-"),
+#: applied to already-normalized (case- and accent-folded) heading text. Three
+#: parts, all required (see :func:`normalize_heading` for reasoning and limits):
+#:
+#: 1. a well-formed numeral from 1 to 39 — ``x{0,3}`` then ``ix`` / ``iv`` /
+#:    ``v?i{0,3}``; the lookahead rejects the empty numeral. Only the letters
+#:    I, V and X, so "C.", "D.", "L.", "MIX:", "CV:" are never numbers, and
+#:    "IIII", "VX", "IC" do not match;
+#: 2. a delimiter — a dot then a hyphen / en dash, with or without whitespace
+#:    between them ("I.-", "I. -"; tried first, so the dash goes with the
+#:    number); ``.``, ``)`` or ``:`` glued to the numeral; or whitespace then a
+#:    hyphen / en dash;
+#: 3. whitespace and at least one more character of heading text, so a bare
+#:    "IV." stays intact and "I.A.", "i.e.", "X.509" or "I.-x" are not split.
+_ROMAN_SECTION_NUMBER_RE = re.compile(
+    r"^(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3})(?:\.\s*[-–]|[.):]|\s+[-–])\s+(?=\S)"
+)
 
 
 def _normalize(text: str) -> str:
@@ -216,6 +244,60 @@ def normalize_heading(text: str) -> str:
     ``"2. Metodología"``, ``"METODOLOGIA"`` and the required ``"Metodología"``
     all compare equal.
 
+    **Dot-dash after an Arabic number.** ``"1.- Introducción"`` and
+    ``"2.3.- Marco teórico"`` compare as their un-numbered headings too. The
+    step above already reduces ``"1.- x"``, ``"1. - x"`` and ``"1 - x"`` to
+    ``"- x"`` — the same key as a heading written ``"- x"``. So the dash is
+    dropped as a step of its own, right after the Arabic one: a leading ``-``
+    or ``–`` followed by whitespace and more text. Nothing narrower can accept
+    ``"1.- x"`` without separating headings that compare equal today; the
+    price is that ``"1 - x"`` and a bare ``"- x"`` compare as ``"x"`` as well.
+    A dash glued to the text stays (``"1.-x"`` → ``"-x"``, as before).
+
+    **Roman section numbers.** After that, one leading Roman section number is
+    dropped too, so the Peruvian-style ``"I. INTRODUCCIÓN"``,
+    ``"I.- INTRODUCCIÓN"``, ``"IV) Resultados"``, ``"VI: Referencias"`` and
+    ``"II - Marco teórico"`` compare equal to their un-numbered headings. A
+    token is a Roman section number only if ALL of these hold:
+
+    - it is a well-formed numeral from 1 to 39 (``I`` … ``XXXIX``), in either
+      case — ``"IIII"``, ``"VX"`` and ``"IC"`` are not numerals;
+    - a delimiter follows: ``.``, ``)`` or ``:`` glued to the numeral;
+      whitespace and then ``-`` or ``–``; or a dot and then ``-`` or ``–``,
+      with or without whitespace between the two (``"I.- x"``, ``"I.– x"``,
+      ``"I. - x"``);
+    - whitespace and more heading text follow the delimiter.
+
+    Without a delimiter nothing is dropped (``"I am"``, ``"Vida útil"``,
+    ``"IV Resultados"``), unlike an Arabic number, which whitespace alone
+    ends. Deliberate limits, all on the strict side (the heading is left as
+    written, so at worst a numbered heading is still reported missing):
+
+    - 40 and above (anything with L, C, D or M) is not a section number here.
+      Those letters open far more headings as a letter enumerator, a genus or
+      an abbreviation (``"C. Resultados"``, ``"D. Métodos"``,
+      ``"L. plantarum"``, ``"MIX: diseño"``, ``"CV: ..."``, ``"CLI: ..."``)
+      than as section 40+.
+    - A delimiter glued to the text is not one (``"I.A. generativa"``,
+      ``"i.e. ..."``, ``"X.509"``, ``"I.-x"``). A dash needs whitespace after
+      it, and before it unless it follows the dot (``"V-model"``, ``"X-ray"``,
+      ``"V- x"`` stay whole).
+    - Not recognized at all: an em dash, a dash after ``)`` or ``:``
+      (``"I)- x"``), a parenthesized ``"(IV)"``, a word before the numeral
+      (``"Capítulo I: ..."``).
+
+    The one loose side: a heading whose first *word* is I, V, X or another
+    numeral up to 39 followed by a delimiter is read as numbered —
+    ``"V. cholerae"`` compares as ``"cholerae"``, ``"X - Ray analysis"`` as
+    ``"ray analysis"``. Text alone cannot tell these from section V or X.
+
+    The dash step and the Roman step are each applied to the *result* of the
+    step before, starting from the earlier rule's own result. Two headings
+    that compared equal under the earlier rule therefore still compare equal:
+    the additions can merge comparison keys, never split them. They cannot
+    turn a passing structure check into a failing one, and the text after the
+    number must still match, so a section that is absent stays absent.
+
     Accent folding is deliberate: Spanish headings are often written without
     their accents (notably in upper case — ``"INTRODUCCION"``), and a missing
     accent is not a missing section. Both the structure gate
@@ -228,7 +310,9 @@ def normalize_heading(text: str) -> str:
     boundary, and draft headings are made plain by :func:`_draft_headings`
     with the same :func:`~thesis_agents.schemas.models.plain_heading` rule.
     """
-    return _SECTION_NUMBER_RE.sub("", _fold_accents(_normalize(text)), count=1)
+    key = _SECTION_NUMBER_RE.sub("", _fold_accents(_normalize(text)), count=1)
+    key = _LEADING_DASH_RE.sub("", key, count=1)
+    return _ROMAN_SECTION_NUMBER_RE.sub("", key, count=1)
 
 
 #: Backward-compatible private alias of :func:`normalize_heading`.

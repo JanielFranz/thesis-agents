@@ -95,6 +95,16 @@ section, the list is placed last under `REFERENCES_HEADING` if explicitly set,
 otherwise a heading derived from `DocSpec.language` (Spanish → *Referencias*,
 else *References*).
 
+**Outline comparison.** Required headings are matched with
+`normalize_heading()` (§6.4), so a Writer outline numbered `I. INTRODUCCIÓN`
+satisfies a required *Introducción*. For the reference slot only, any
+recognized reference-list name counts as a match (the Writer's *References*
+satisfies a required *Referencias*), so no outline retry is spent on it; the
+document still carries the spec's exact heading. If no outline can be parsed
+at all, the document gets a single fallback section: a thesis chapter uses its
+chapter title; a paper uses a language-derived heading (Spanish →
+*Desarrollo*, otherwise *Main text*).
+
 Create mode runs **unattended, start to finish**, once launched — there is no
 mid-run pause for approval anywhere in this diagram.
 
@@ -306,6 +316,14 @@ of what any agent outputs:
    leading-numbering-insensitive, Markdown emphasis/closing `#`s stripped) —
    the controller uses the same rule, so the gate and the controller cannot
    disagree. A missing or out-of-order heading voids the verdict the same way.
+   "Leading numbering" means: an Arabic section number (`2.`, `2.3`); a Roman
+   numeral from 1 to 39 followed by `.`, `)`, `:`, ` -` or ` –` (`IV.`,
+   `IV)`); the dot-dash after either (`1.-`, `IV.-`); or a leading dash. A
+   Roman-looking word with no delimiter is never stripped (`Vida útil`, `Mix
+   design`), and numerals above 39 are left alone (`C. Resultados`). Only the
+   number is ignored — the heading text after it must still match, so the
+   rule can excuse numbering but never a missing section. Not recognized:
+   `Capítulo I: …`, `(IV) …`, an em dash.
 5. **Pre-tool-call deny gate** — a guardrail (the OpenAI Agents SDK's
    `tool_input_guardrail`, or an equivalent wrapper around the tool
    dispatcher) runs **before** any tool executes and denies: (a) nested

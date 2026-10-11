@@ -18,12 +18,16 @@ unapproved completion, and that ``review_mode`` never invokes the Writer.
 Feature 16 adds: multilingual (English/Spanish) reference-section recognition
 with exactly one reference list, the language-derived / env-explicit appended
 reference heading, plain required headings, the bounded empty-body re-request,
-and the paper fallback heading. The ``config`` fixture pins every tunable the
+and the paper fallback heading. Feature 17 adds: the public JSON extractor,
+Roman-numbered headings in the outline comparison, any reference-list name
+accepted at the required reference section (no wasted outline call), and the
+language-derived fallback heading. The ``config`` fixture pins every tunable the
 tests assert on, so values exported in the shell cannot change an outcome.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
@@ -47,10 +51,11 @@ from config import (
 )
 from thesis_agents.adapters.openrouter import StageResult, StageUsage
 from thesis_agents.agents import AgentDefinition
-from thesis_agents.core import controller, verify
+from thesis_agents.core import controller, intake, verify
 from thesis_agents.core.controller import (
     DEFAULT_MAX_PARSE_RETRIES,
     FALLBACK_SECTION_HEADING,
+    FALLBACK_SECTION_HEADING_ES,
     RUN_AGENT_EVENT,
     CreateResult,
     ReviewResult,
@@ -1585,3 +1590,454 @@ def test_controller_uses_the_public_normalize_heading() -> None:
     assert not hasattr(controller, "_normalize_heading")
     # The private name survives in verify only as an alias of the public one.
     assert verify._normalize_heading is verify.normalize_heading
+
+
+# --- Feature 17: public JSON extractor ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"approved": true, "feedback": "ok"}', {"approved": True, "feedback": "ok"}),
+        (
+            'Here it is:\n```json\n{"sections": [{"heading": "Intro"}]}\n```\nDone.',
+            {"sections": [{"heading": "Intro"}]},
+        ),
+    ],
+)
+def test_extract_json_object_returns_the_object_in_agent_text(
+    text: str, expected: dict[str, object]
+) -> None:
+    assert controller.extract_json_object(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("no json here", ValueError),
+        ("[1, 2, 3]", ValueError),
+        ("} {", ValueError),
+        ("{not json}", json.JSONDecodeError),
+    ],
+)
+def test_extract_json_object_rejects_text_without_a_json_object(
+    text: str, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        controller.extract_json_object(text)
+
+
+def test_json_extractor_is_public_and_intake_imports_the_public_name() -> None:
+    # The private name survives in the controller only as an alias.
+    assert controller._extract_json_object is controller.extract_json_object
+    assert intake.extract_json_object is controller.extract_json_object
+    assert not hasattr(intake, "_extract_json_object")
+
+
+def test_core_modules_import_no_private_name_from_another_module() -> None:
+    core_dir = Path(controller.__file__).parent
+    modules = sorted(core_dir.glob("*.py"))
+    assert {"controller.py", "intake.py", "verify.py"} <= {m.name for m in modules}
+    private = [
+        f"{module.name}: {node.module}.{alias.name}"
+        for module in modules
+        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ImportFrom) and node.module != "__future__"
+        for alias in node.names
+        if alias.name.startswith("_")
+    ]
+    assert private == []
+
+
+# --- Feature 17: Roman-numbered headings in the outline comparison ------------
+
+ONE_BODY = ["\n\n".join(SECTION_BODIES)]
+
+
+@pytest.mark.parametrize(
+    ("required", "writer"),
+    [
+        # Un-numbered spec, a Writer that numbers Peruvian-style.
+        (
+            ["Introducción", "Metodología", "Referencias bibliográficas"],
+            ["I. INTRODUCCIÓN", "II. METODOLOGÍA", "VI. REFERENCIAS BIBLIOGRÁFICAS"],
+        ),
+        # Roman-numbered spec, a Writer that leaves the numbers out.
+        (
+            ["I. Introducción", "II. Metodología", "III. Referencias bibliográficas"],
+            ["Introducción", "Metodología", "Referencias bibliográficas"],
+        ),
+        # The dot-dash numbering, Roman and Arabic.
+        (
+            ["Introducción", "Metodología", "Referencias bibliográficas"],
+            ["I.- INTRODUCCIÓN", "2.- Metodología", "VI.- REFERENCIAS BIBLIOGRÁFICAS"],
+        ),
+    ],
+)
+def test_create_mode_roman_numbered_outline_matches_required_structure(
+    config, required: list[str], writer: list[str]
+) -> None:
+    spec = _paper_spec(language="es-PE", structure=_structure(*required))
+    client = _ScriptedClient(
+        _approving(outline=_outline_json(writer), sections=TWO_BODIES)
+    )
+
+    result = _run_create(spec, client, config)
+
+    assert client.stages.count("writer_outline") == 1  # matched: no retry
+    assert [s.heading for s in result.outline.sections] == required
+    assert client.stages.count("writer_section") == 2
+    assert client.stages.count("writer_references") == 1
+    # The spec's exact headings are written, numbered or not.
+    assert _headings(result.draft) == ["# Paper Title", *(f"## {h}" for h in required)]
+    assert result.draft.count(REFERENCES) == 1
+    assert result.approved is True
+
+
+def test_verified_verdict_accepts_roman_numbered_draft_headings() -> None:
+    """Review mode: a human document numbered I., VI. is not 'missing' sections."""
+    draft = (
+        "## I. INTRODUCCIÓN\n\n"
+        + DRAFT
+        + "\n## VI. REFERENCIAS BIBLIOGRÁFICAS\n\nDoe, J. (2024). A source.\n"
+    )
+    raw = Verdict.model_validate_json(_verdict_json(approved=True))
+
+    passed = _verified_verdict(
+        raw,
+        draft,
+        _paper_spec(structure=_structure("Introducción", "Referencias bibliográficas")),
+    )
+
+    assert passed.approved is True
+    assert passed.reasons == ["ok"]
+
+    # A required section the document does not have is still reported.
+    voided = _verified_verdict(
+        raw,
+        draft,
+        _paper_spec(
+            structure=_structure(
+                "Introducción", "Metodología", "Referencias bibliográficas"
+            )
+        ),
+    )
+
+    assert voided.approved is False
+    assert voided.reasons == [
+        "ok",
+        "Verdict voided: required section heading 'Metodología' is missing "
+        "from the draft (expected as a #, ## or ### Markdown heading).",
+    ]
+
+
+def test_create_mode_roman_numbered_heading_repeated_in_a_body_is_dropped(
+    config,
+) -> None:
+    """The shared rule also decides what repeats a section's own heading."""
+    spec = _paper_spec(
+        language="es", structure=_structure("Introducción", "Metodología")
+    )
+    client = _ScriptedClient(
+        _approving(
+            outline=_outline_json(["Introducción", "Metodología"]),
+            sections=[
+                f"## I. INTRODUCCIÓN\n\n{TWO_BODIES[0]}",
+                f"II) Metodología\n\n{TWO_BODIES[1]}",
+            ],
+        )
+    )
+
+    result = _run_create(spec, client, config)
+
+    assert client.stages.count("writer_section") == 2  # bodies not empty
+    assert _headings(result.draft) == [
+        "# Paper Title",
+        "## Introducción",
+        "## Metodología",
+        "## Referencias",
+    ]
+    assert "INTRODUCCIÓN" not in result.draft
+    assert "II) Metodología" not in result.draft
+    assert result.draft.count(TWO_BODIES[0]) == 1
+    assert result.draft.count(TWO_BODIES[1]) == 1
+    assert result.approved is True
+
+
+@pytest.mark.parametrize(
+    "reference_heading",
+    [
+        "VI: Referencias",
+        "VI - REFERENCIAS BIBLIOGRÁFICAS",
+        "VI.- Referencias",
+        "6.- REFERENCIAS BIBLIOGRÁFICAS",
+    ],
+)
+def test_create_mode_roman_numbered_reference_section_is_the_reference_slot(
+    config, reference_heading: str
+) -> None:
+    """A required reference section numbered with ':', a dash or '.-' is one list."""
+    structure = ["Introducción", "Metodología", reference_heading]
+    spec = _paper_spec(language="es", structure=_structure(*structure))
+    client = _ScriptedClient(
+        _approving(outline=_outline_json(structure), sections=TWO_BODIES)
+    )
+
+    result = _run_create(spec, client, config)
+
+    assert client.stages.count("writer_outline") == 1
+    assert client.stages.count("writer_section") == 2  # never drafted as a body
+    assert client.stages.count("writer_references") == 1
+    assert _headings(result.draft) == ["# Paper Title", *(f"## {h}" for h in structure)]
+    assert result.draft.count(REFERENCES) == 1
+    assert result.draft.rstrip().endswith(f"## {reference_heading}\n\n{REFERENCES}")
+    assert result.approved is True
+
+
+# --- Feature 17: reference-list names are equivalent at the reference slot ----
+
+
+def test_create_mode_reference_alias_in_outline_matches_required_reference_slot(
+    config,
+) -> None:
+    """Outline [Introducción, References] vs required [Introducción, Referencias]."""
+    structure = ["Introducción", "Referencias"]
+    spec = _paper_spec(language="es-PE", structure=_structure(*structure))
+    client = _ScriptedClient(
+        _approving(
+            outline=_outline_json(
+                ["Introducción", "References"],
+                points={"References": ["APA 7 list of cited works"]},
+            ),
+            sections=ONE_BODY,
+        )
+    )
+
+    result = _run_create(spec, client, config)
+
+    # Accepted on the FIRST outline call: exactly one, and no correction sent.
+    assert client.stages == [
+        "researcher",
+        "writer_outline",
+        "writer_section",
+        "writer_references",
+        "reviewer",
+        "judge",
+    ]
+    assert "## Correction required" not in client.prompts("writer_outline")[0]
+    # Re-headed with the spec's exact heading; the Writer's points are kept.
+    assert [s.heading for s in result.outline.sections] == structure
+    assert result.outline.sections[1].points == ["APA 7 list of cited works"]
+    assert _briefs(client, "writer_section") == ["Introducción"]
+    assert (
+        'the controller adds the "Referencias" heading'
+        in (client.prompts("writer_references")[0])
+    )
+    assert _headings(result.draft) == [
+        "# Paper Title",
+        "## Introducción",
+        "## Referencias",
+    ]
+    assert "## References" not in result.draft
+    assert result.draft.count(REFERENCES) == 1
+    assert result.draft.rstrip().endswith(f"## Referencias\n\n{REFERENCES}")
+    assert _docx_headings(result.output_path) == ["Paper Title", *structure]
+    assert result.approved is True
+
+
+@pytest.mark.parametrize(
+    ("required", "writer"),
+    [
+        ("Referencias bibliográficas", "Bibliography"),
+        ("Referencias", "Bibliografía"),
+        ("References", "Referencias"),
+        ("Bibliografía", "5) REFERENCIAS:"),
+        ("VI. Referencias bibliográficas", "Works Cited"),
+    ],
+)
+def test_create_mode_any_reference_alias_matches_the_required_reference_slot(
+    config, required: str, writer: str
+) -> None:
+    structure = ["Introducción", "Metodología", required]
+    spec = _paper_spec(language="es", structure=_structure(*structure))
+    client = _ScriptedClient(
+        _approving(
+            outline=_outline_json(["Introducción", "Metodología", writer]),
+            sections=TWO_BODIES,
+        )
+    )
+
+    result = _run_create(spec, client, config)
+
+    assert client.stages.count("writer_outline") == 1
+    assert client.stages.count("writer_section") == 2
+    assert client.stages.count("writer_references") == 1
+    assert _headings(result.draft) == ["# Paper Title", *(f"## {h}" for h in structure)]
+    assert result.draft.rstrip().endswith(f"## {required}\n\n{REFERENCES}")
+    assert result.draft.count(REFERENCES) == 1
+    assert result.approved is True
+
+
+def test_create_mode_explicit_references_heading_counts_as_a_reference_alias(
+    config,
+) -> None:
+    """The effective REFERENCES_HEADING is a recognized name at the slot too."""
+    config = replace(config, references_heading="Fuentes")
+    structure = ["Introducción", "Referencias"]
+    spec = _paper_spec(language="es", structure=_structure(*structure))
+    client = _ScriptedClient(
+        _approving(
+            outline=_outline_json(["Introducción", "Fuentes"]), sections=ONE_BODY
+        )
+    )
+
+    result = _run_create(spec, client, config)
+
+    assert client.stages.count("writer_outline") == 1
+    # A required section keeps the spec's heading; the env value does not win.
+    assert _headings(result.draft) == [
+        "# Paper Title",
+        "## Introducción",
+        "## Referencias",
+    ]
+    assert "## Fuentes" not in result.draft
+    assert result.approved is True
+
+
+@pytest.mark.parametrize(
+    ("required", "writer"),
+    [
+        # Not a reference-list name at the reference slot.
+        (["Introducción", "Referencias"], ["Introducción", "Conclusiones"]),
+        # A reference-list name where a body section is required.
+        (
+            ["Introducción", "Metodología", "Referencias"],
+            ["Introducción", "Bibliografía", "Referencias"],
+        ),
+        # Only the FIRST required reference-type section is the slot.
+        (
+            ["Introducción", "Referencias", "Bibliografía"],
+            ["Introducción", "References", "Works Cited"],
+        ),
+        # An extra section next to a matching reference alias.
+        (["Introducción", "Referencias"], ["Introducción", "Discusión", "References"]),
+    ],
+)
+def test_create_mode_reference_alias_does_not_excuse_other_outline_mismatches(
+    config, required: list[str], writer: list[str]
+) -> None:
+    spec = _paper_spec(language="es", structure=_structure(*required))
+    client = _ScriptedClient(
+        _approving(outline=_outline_json(writer), sections=TWO_BODIES)
+    )
+
+    result = _run_create(spec, client, config)
+
+    # Still a mismatch: fed back on every retry, then substituted in code.
+    outline_prompts = client.prompts("writer_outline")
+    assert len(outline_prompts) == 1 + DEFAULT_MAX_OUTLINE_RETRIES
+    assert "## Correction required" not in outline_prompts[0]
+    assert all("## Correction required" in prompt for prompt in outline_prompts[1:])
+    assert [s.heading for s in result.outline.sections] == required
+    assert _headings(result.draft) == ["# Paper Title", *(f"## {h}" for h in required)]
+    assert result.draft.count(REFERENCES) == 1
+
+
+# --- Feature 17: language-derived fallback heading, "Esp." is Spanish ---------
+
+
+@pytest.mark.parametrize(
+    ("language", "section_heading", "references_heading"),
+    [
+        ("es-PE", "Desarrollo", "Referencias"),
+        ("Español (Perú)", "Desarrollo", "Referencias"),
+        ("Esp.", "Desarrollo", "Referencias"),
+        ("en", "Main text", "References"),
+        ("Estonian", "Main text", "References"),
+    ],
+)
+def test_create_mode_fallback_section_heading_follows_language(
+    config, language: str, section_heading: str, references_heading: str
+) -> None:
+    """Same Spanish detection for the fallback section and the reference list."""
+    client = _ScriptedClient(_approving(outline="no es JSON", sections=ONE_BODY))
+
+    result = _run_create(_paper_spec(language=language), client, config)
+
+    assert client.stages.count("writer_outline") == 1 + DEFAULT_MAX_PARSE_RETRIES
+    assert client.stages.count("writer_section") == 1
+    assert (FALLBACK_SECTION_HEADING, FALLBACK_SECTION_HEADING_ES) == (
+        "Main text",
+        "Desarrollo",
+    )
+    assert [s.heading for s in result.outline.sections] == [section_heading]
+    assert _briefs(client, "writer_section") == [section_heading]
+    assert _headings(result.draft) == [
+        "# Paper Title",
+        f"## {section_heading}",
+        f"## {references_heading}",
+    ]
+    assert _docx_headings(result.output_path) == [
+        "Paper Title",
+        section_heading,
+        references_heading,
+    ]
+    assert result.approved is True
+
+
+@pytest.mark.parametrize(
+    ("chapter_title", "section_heading"),
+    [("Marco teórico", "Marco teórico"), ("**", "Desarrollo")],
+)
+def test_create_mode_spanish_chapter_fallback_prefers_its_chapter_title(
+    config, chapter_title: str, section_heading: str
+) -> None:
+    spec = _paper_spec(
+        docType="thesis-chapter",
+        language="es",
+        chapter={"number": 2, "title": chapter_title},
+    )
+    client = _ScriptedClient(_approving(outline="no es JSON", sections=ONE_BODY))
+
+    result = _run_create(spec, client, config)
+
+    assert _headings(result.draft) == [
+        "# Paper Title",
+        f"## {section_heading}",
+        "## Referencias",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("Esp.", True),
+        ("esp.", True),
+        ("ESP. (Perú)", True),
+        ("Español.", True),
+        ("es.", True),
+        ("Esp", True),
+        ("Esperanto", False),
+        ("Especial.", False),
+        ("Estonian", False),
+        ("Eng.", False),
+        ("en", False),
+        ("", False),
+    ],
+)
+def test_is_spanish_recognizes_esp_with_a_trailing_dot(
+    language: str, expected: bool
+) -> None:
+    assert controller._is_spanish(language) is expected
+
+
+def test_create_mode_esp_with_trailing_dot_gets_the_spanish_reference_heading(
+    config,
+) -> None:
+    client = _ScriptedClient(_approving())
+
+    result = _run_create(_paper_spec(language="Esp."), client, config)
+
+    assert _headings(result.draft)[-1] == "## Referencias"
+    assert "## References" not in result.draft
+    assert result.draft.rstrip().endswith(f"## Referencias\n\n{REFERENCES}")

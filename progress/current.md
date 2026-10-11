@@ -6,8 +6,31 @@
 
 ## Feature in progress
 
-**None at this commit.** Next: **17 `heading_numbering`**, then STOP (user
-directive below). 18 `token_limits` and 19 `output_naming` stay `pending`.
+**None — session stopped here at the user's direction** (work until 17 is
+done, then stop). 17 of 19 features are `done`. Still `pending`, not started:
+**18 `token_limits`** and **19 `output_naming`**.
+
+17 `heading_numbering` closed `done` (2026-10-10 ~20:40): APPROVED on the
+first review, no required changes (`progress/review_heading_numbering.md`);
+679 tests green, ruff clean. Acceptance item 2 was amended by the leader
+mid-feature to add the dot-dash delimiter (`I.- Introducción`,
+`1.- Introducción`). `architecture.md` §2.1 / §6.4 synced. Carry-forwards from
+that review, not scheduled:
+- CF1 `plain_heading` does not unwrap emphasis after `:` / a spaced dash
+  (`## IV: **Resultados**` still reported missing; review mode only).
+- CF2 `Capítulo I: Introducción` does not match a required `Introducción` —
+  common Peruvian style; whether "Capítulo N:" counts as numbering is the
+  user's call.
+- CF3 em dash, `(IV) x`, doubled numbers. Low priority.
+- CF4 (pre-existing, feature 16) a draft heading with a trailing colon
+  (`## I. INTRODUCCIÓN:`) is reported missing by the gate.
+
+Commit `27d76ef` (features 11–16) is on local `master`. `git push origin
+master` was REFUSED: HTTP 403, "Permission to JanielFranz/thesis-agents.git
+denied to janiel-ns" — the only GitHub account logged in on this machine
+(`gh auth status`) is `janiel-ns`, which has no write access to the repo; no
+SSH key is registered either. Needs the user (log in as the owner, or add
+`janiel-ns` as a collaborator). Not pushed.
 
 15 `cli_two_options` closed `done` (2026-10-10 ~19:50): CHANGES_REQUESTED on
 the first review (RC1, RC2), both fixed, APPROVED at the cycle-1 re-review
@@ -89,6 +112,80 @@ Earlier in this session: 16 closed `done` after 1 review cycle
 equivalence in outline comparison, Spanish fallback heading) from the re-review
 observations. Paths of 14/15 extended with `.env.example`, `tests/conftest.py`,
 `tests/unit/test_config.py` (new env vars must be documented + hermetic).
+
+### Feature 17 notes (implementer)
+
+Feature in progress: 17 — heading_numbering (Roman section numbers in the
+shared heading rule, reference-alias equivalence in the outline comparison,
+language-derived fallback heading, public JSON extractor)
+
+Plan:
+- `core/controller.py`: `extract_json_object` public (private name kept as an
+  alias); `core/intake.py` imports the public name — nothing else changes there.
+- `core/verify.py`: `normalize_heading()` additionally drops ONE leading
+  well-formed Roman numeral followed by a delimiter (`.`, `)`, `:`, ` -`, ` –`)
+  and whitespace. Applied to the result of the existing rule, so every pair of
+  headings that compared equal before still compares equal (the rule can only
+  merge, never split). One shared function for the gate and the controller.
+- `core/controller.py`: in the outline comparison the required reference slot
+  accepts any recognized reference alias; the matched outline is still written
+  with the spec's exact headings. Fallback section heading: Spanish →
+  `Desarrollo`, same `_is_spanish()` as the reference heading; `Esp.` → Spanish.
+- Tests per acceptance item 6 in `test_verify.py` / `test_controller.py`
+  (small hand-picked tables, no mutation runs, no randomized campaign).
+
+Status (2026-10-10): baseline re-confirmed before coding — `uv run pytest tests
+-q -m "not integration"` 506 passed. Implementing.
+
+Status (2026-10-10, implemented — awaiting reviewer): feature stays
+`in_progress`. `uv run ruff check .` clean, `uv run ruff format --check .` clean
+(31 files), `bash init.sh` rc=0 — **630 passed** (506 baseline; `test_verify.py`
+42 → 121 cases, `test_controller.py` 78 → 123). No approved assertion changed,
+no new dependency, no model, no network. Files changed: `core/verify.py`,
+`core/controller.py`, `core/intake.py`, `tests/unit/test_verify.py`,
+`tests/unit/test_controller.py`. Report: `progress/impl_heading_numbering.md`.
+
+Decisions for the leader / reviewer (detail in the report, section 1):
+- Roman section numbers count from 1 to 39 only (letters I, V, X). `C.`, `D.`,
+  `L.`, `MIX:`, `CV:` are never numbers; neither is a real `XL.`.
+- A one-word `I` / `V` / `X` before a delimiter is read as a number
+  (`V. cholerae` compares as `cholerae`) — the one loose side of the rule.
+- The Roman step runs on the result of the old rule, so a pair of headings that
+  matched before still matches (argued from the construction, six pairs tested,
+  not exhaustive).
+- `core/intake.py`: import line, its comment, and the one call site that names
+  the helper (`:380`).
+- Alias equivalence covers the reference slot only (first required
+  reference-type section).
+- Same shared rule, two further effects: a Writer body opening with
+  `## I. INTRODUCCIÓN` is dropped as a repeated heading; a required
+  `VI: Referencias` is now the reference slot.
+
+Still reported missing, as before (not in the acceptance list): an em dash,
+`(IV) ...`, `Capítulo I: ...`, emphasis after `IV:`. (`I.- Introducción` was on
+this list at the first hand-back; see the amendment below.)
+Not verified: no real model run; the new `test_controller.py` tests were not
+shown failing on the old sources (the file imports the new names) — a
+before/after probe of the same behaviours is in the report. Linux, Python
+3.15.0 only. Leader doc follow-up: `architecture.md` §6.4 / §2.1 wording.
+
+Amendment (2026-10-10, leader request — dot-dash delimiter): `.-` is accepted
+after a Roman and an Arabic number (`I.- INTRODUCCIÓN`, `1.- Introducción`,
+`2.3.- Marco teórico`), also with an en dash or a space between dot and dash
+(`I.– x`, `I. - x`); glued to the text it is not (`I.-x`). Consequence that was
+not asked for but cannot be avoided: `1 - x` and a bare `- x` compare as `x`
+too — the Arabic rule already gave all of them the key of `1.- x`, and keeping
+those equal means dropping the leading dash for every one. `plain_heading` got
+the matching one-line change (`I.- **Resultados**` → `I.- Resultados`).
+`controller.py` needed no change; `VI.- Referencias` is now the reference slot
+through the shared rule. `uv run ruff check .` clean, `uv run ruff format
+--check .` clean (31 files), `bash init.sh` rc=0 — **679 passed** (630 at the
+first hand-back; `test_verify.py` 158 cases, `test_controller.py` 126,
+`test_schemas.py` 77 → 86). Feature stays `in_progress`.
+
+Closed (2026-10-10): reviewer APPROVED on the first review with no required
+changes (`progress/review_heading_numbering.md`); feature 17 set to `done` in
+`feature_list.json`. 679 tests.
 
 ### Feature 15 notes (implementer)
 

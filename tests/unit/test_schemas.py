@@ -482,6 +482,30 @@ def test_section_spec_heading_is_made_plain(raw: str, plain: str) -> None:
     assert plain_heading(raw) == plain
 
 
+@pytest.mark.parametrize(
+    ("raw", "plain"),
+    [
+        # Feature 17: the dot-dash numbering is an enumerator too (it stays).
+        ("I.- **Resultados**", "I.- Resultados"),
+        ("1.- **Introducción**", "1.- Introducción"),
+        ("## 2.3.- _Marco teórico_ ##", "2.3.- Marco teórico"),
+        ("VI.– __Referencias__", "VI.– Referencias"),
+        ("I. - *Alcance*", "I. - Alcance"),
+        ("1 - *Alcance*", "1 - Alcance"),
+        # Not an enumerator followed by a dash and a space: kept as written.
+        ("I.-**Alcance**", "I.-**Alcance**"),
+        ("1.- **a** and **b**", "1.- **a** and **b**"),
+        ("Co - **diseño**", "Co - **diseño**"),
+    ],
+)
+def test_plain_heading_unwraps_emphasis_after_a_dot_dash_enumerator(
+    raw: str, plain: str
+) -> None:
+    assert plain_heading(raw) == plain
+    assert SectionSpec(heading=raw).heading == plain
+    assert plain_heading(plain) == plain  # already plain: unchanged
+
+
 @pytest.mark.parametrize("markup_only", ["**", "##", "# ", "## ** ##", "___", "*"])
 def test_section_spec_rejects_heading_empty_after_stripping(markup_only: str) -> None:
     assert plain_heading(markup_only) == ""

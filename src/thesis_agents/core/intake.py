@@ -104,14 +104,14 @@ from thesis_agents.agents import AgentDefinition, build_intake
 
 # Reused from the controller rather than re-implemented, so the chat goes
 # through the same instrumented seam and the same tolerant JSON extraction as
-# every pipeline stage. ``_extract_json_object`` is private there and imported
-# on purpose: it is the controller's one rule for "the JSON object in an agent's
-# text output". The controller's ``_run_structured`` loop is not called because
-# it reports neither how many calls it made (each must count against the turn
-# cap) nor why validation failed (the problem is fed back to the agent here).
+# every pipeline stage. ``extract_json_object`` is the controller's public, one
+# rule for "the JSON object in an agent's text output". The controller's
+# ``_run_structured`` loop is not called because it reports neither how many
+# calls it made (each must count against the turn cap) nor why validation
+# failed (the problem is fed back to the agent here).
 from thesis_agents.core.controller import (
     DEFAULT_MAX_PARSE_RETRIES,
-    _extract_json_object,
+    extract_json_object,
     new_run_id,
     run_agent,
 )
@@ -377,7 +377,7 @@ def _parse_turn(output: str) -> IntakeTurn:
     required text fields must not be blank. Raises :class:`ValueError` (which
     covers :class:`json.JSONDecodeError` and pydantic's ``ValidationError``).
     """
-    turn = IntakeTurn.model_validate(_extract_json_object(output))
+    turn = IntakeTurn.model_validate(extract_json_object(output))
     if not turn.isComplete:
         if not turn.message.strip():
             raise ValueError("message must not be empty while isComplete is false")

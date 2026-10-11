@@ -26,7 +26,9 @@ one call's output budget nor silently shrink during a whole-document rewrite:
    set, the outline's headings must equal the required headings in order (the
    same normalization as :func:`verify_required_structure`); a mismatch is fed
    back and retried up to ``config.max_outline_retries`` times, after which the
-   controller substitutes the required headings itself.
+   controller substitutes the required headings itself. At the required
+   reference-list section any recognized reference-list name is accepted
+   ("References" for a required "Referencias"), so no retry is spent on it.
    A matching outline is written with the spec's *exact* required headings.
 3. One Writer call per outline section, in order (each sees the spec, the full
    outline, the research notes and the already-written sections) → its body.
@@ -95,7 +97,8 @@ from thesis_agents.agents import AgentDefinition, build_agents
 from thesis_agents.core import rubric
 
 # ``normalize_heading`` is the structure gate's own, public heading-comparison
-# rule (whitespace, case, accents and a leading section number ignored). It is
+# rule (whitespace, case, accents and a leading section number — Arabic, or
+# Roman followed by a delimiter — ignored). It is
 # imported, not re-implemented, so the outline check and reference detection
 # here and the verdict check in ``verify_required_structure`` never drift apart.
 from thesis_agents.core.verify import (
@@ -163,8 +166,9 @@ REFERENCE_SECTION_ALIASES = frozenset(
 )
 
 #: ``spec.language`` values (first token, case/accent-folded) that select the
-#: Spanish reference heading: ISO 639-1/-2 codes ("es", "es-PE", "spa"), the
-#: common abbreviation "esp" and names ("Spanish", "español", "castellano").
+#: Spanish headings (reference list, fallback section): ISO 639-1/-2 codes
+#: ("es", "es-PE", "spa"), the common abbreviation "esp" / "Esp." and names
+#: ("Spanish", "español", "castellano").
 SPANISH_LANGUAGE_TAGS = frozenset(
     {"es", "esp", "spa", "spanish", "espanol", "castellano", "castilian"}
 )
@@ -172,19 +176,26 @@ SPANISH_LANGUAGE_TAGS = frozenset(
 #: Heading of the single-section outline used when the Writer's outline cannot
 #: be parsed at all and ``spec.structure`` is empty. A paper always uses it
 #: (never ``spec.title``, which is already the ``#`` title line); a thesis
-#: chapter uses its chapter title when that has text.
+#: chapter uses its chapter title when that has text. This is the value for
+#: every language but Spanish (see :func:`_fallback_section_heading`).
 FALLBACK_SECTION_HEADING = "Main text"
+#: The same heading for a Spanish document (``spec.language``, detected by
+#: :func:`_is_spanish` exactly as for the reference heading).
+FALLBACK_SECTION_HEADING_ES = "Desarrollo"
 
 #: An ATX heading line (checked on the stripped line): 1-6 ``#``, space, text.
 _ATX_HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
 #: A ``#`` / ``##`` heading inside a Writer body. Those levels are reserved for
 #: the controller's own title and section lines, so they are demoted to ``###``.
 _TOP_LEVEL_HEADING_RE = re.compile(r"^#{1,2}(?=\s)")
-#: A leading enumerator left after :func:`normalize_heading` ("5)", "vi.",
-#: "vi)"), ignored when deciding whether a heading names a reference list.
+#: A leading enumerator :func:`normalize_heading` leaves in place — an Arabic
+#: number closed by ")" ("5)"), or a Roman-looking run it does not take for a
+#: section number (glued "vi.referencias", 40 and above "xl.") — ignored when
+#: deciding whether a heading names a reference list.
 _ENUMERATOR_RE = re.compile(r"^(?:\d+|[ivxlcdm]+)[.)]\s*(?=\S)")
-#: Separators between the first token of ``spec.language`` and the rest.
-_LANGUAGE_SPLIT_RE = re.compile(r"[\s\-_(),;/]+")
+#: Separators between the first token of ``spec.language`` and the rest; the
+#: dot makes the abbreviation "Esp." read as "esp".
+_LANGUAGE_SPLIT_RE = re.compile(r"[\s\-_(),;/.]+")
 #: A Markdown code-fence line.
 _FENCE_RE = re.compile(r"^(```|~~~)")
 
@@ -390,7 +401,7 @@ class ReviewResult:
 # --- Structured-output parsing (architecture.md §6.3) ---------------------
 
 
-def _extract_json_object(text: str) -> dict[str, object]:
+def extract_json_object(text: str) -> dict[str, object]:
     """Extract the first ``{...}`` JSON object from an agent's text output.
 
     Agents are prompted to return a single JSON object (optionally fenced in a
@@ -398,6 +409,10 @@ def _extract_json_object(text: str) -> dict[str, object]:
     incidental prose or code fences around the object are tolerated. Raises
     :class:`ValueError` (which includes :class:`json.JSONDecodeError`) when no
     parseable object is present.
+
+    Public: it is the one rule for "the JSON object in an agent's text output",
+    shared by every structured stage here and by the intake chat
+    (``core/intake.py``).
     """
     start = text.find("{")
     end = text.rfind("}")
@@ -407,6 +422,10 @@ def _extract_json_object(text: str) -> dict[str, object]:
     if not isinstance(parsed, dict):
         raise ValueError("Agent output JSON is not an object.")
     return parsed
+
+
+#: Backward-compatible private alias of :func:`extract_json_object`.
+_extract_json_object = extract_json_object
 
 
 async def _run_structured[StructuredT: BaseModel](
@@ -439,7 +458,7 @@ async def _run_structured[StructuredT: BaseModel](
             trace_dir=trace_dir,
         )
         try:
-            payload = _extract_json_object(run_result.result.output)
+            payload = extract_json_object(run_result.result.output)
             return schema.model_validate(payload)
         except (ValueError, ValidationError) as exc:
             logger.warning(
@@ -490,8 +509,10 @@ def _is_spanish(language: str) -> bool:
     """Whether ``spec.language`` names Spanish (``es``, ``es-PE``, ``español``…).
 
     Only the first token counts (``"es-PE"`` → ``"es"``, ``"Spanish (Peru)"`` →
-    ``"spanish"``), case- and accent-folded with the shared normalization, so
-    ``"Estonian"`` is not mistaken for ``"es"``.
+    ``"spanish"``, ``"Esp."`` → ``"esp"``), case- and accent-folded with the
+    shared normalization, so ``"Estonian"`` is not mistaken for ``"es"``. The
+    one detection for every language-derived heading (reference list and
+    fallback section).
     """
     folded = normalize_heading(language)
     first = _LANGUAGE_SPLIT_RE.split(folded, maxsplit=1)[0]
@@ -518,9 +539,10 @@ def _appended_references_heading(spec: DocSpec, config: AppConfig) -> str:
 def _reference_key(heading: str) -> str:
     """Comparison key for reference-list detection.
 
-    The shared :func:`normalize_heading` of the plain heading, minus a leading
-    enumerator it leaves ("5)", Roman "VI." / "VI)") and trailing ``:`` / ``.``,
-    so "VI. REFERENCIAS BIBLIOGRÁFICAS:" is recognised.
+    The shared :func:`normalize_heading` of the plain heading (which already
+    drops "1." and a delimited Roman "VI." / "VI)"), minus a leading enumerator
+    it leaves ("5)") and trailing ``:`` / ``.``, so "5) REFERENCIAS:" and
+    "VI. REFERENCIAS BIBLIOGRÁFICAS:" are recognised.
     """
     key = normalize_heading(plain_heading(heading))
     return _ENUMERATOR_RE.sub("", key, count=1).rstrip(" :.")
@@ -541,16 +563,25 @@ def _is_reference_heading(heading: str, spec: DocSpec, config: AppConfig) -> boo
     )
 
 
+def _reference_index(
+    headings: list[str], spec: DocSpec, config: AppConfig
+) -> int | None:
+    """Index of the first reference-list heading in ``headings``, or ``None``."""
+    for index, heading in enumerate(headings):
+        if _is_reference_heading(heading, spec, config):
+            return index
+    return None
+
+
 def _reference_slot(outline: Outline, spec: DocSpec, config: AppConfig) -> int | None:
     """Index of the outline's first reference-list section, or ``None``.
 
     That section is filled by the references call, never drafted by a section
     call; without one, the controller appends a reference section at the end.
     """
-    for index, section in enumerate(outline.sections):
-        if _is_reference_heading(section.heading, spec, config):
-            return index
-    return None
+    return _reference_index(
+        [section.heading for section in outline.sections], spec, config
+    )
 
 
 def _references_heading(outline: Outline, spec: DocSpec, config: AppConfig) -> str:
@@ -696,19 +727,50 @@ def _numbered(items: list[str]) -> str:
     return "\n".join(f"{index}. {item}" for index, item in enumerate(items, 1))
 
 
-def _structure_mismatch(spec: DocSpec, outline: Outline) -> str | None:
+def _outline_follows_structure(
+    required: list[str], found: list[str], spec: DocSpec, config: AppConfig
+) -> bool:
+    """Whether the outline headings ``found`` are the ``required`` ones, in order.
+
+    Same number of sections, and at every position the two headings are equal
+    under the shared :func:`normalize_heading`. One position is wider: the
+    required reference-list section (the first required heading that names a
+    reference list — the slot the references call fills) is also matched by
+    any recognized reference-list name, so a Writer that plans "References" or
+    "Bibliografía" for a required "Referencias" is not sent back. Every other
+    position, a second reference-type required section included, needs the
+    equal heading.
+    """
+    if len(found) != len(required):
+        return False
+    slot = _reference_index(required, spec, config)
+    for index, (writer_heading, required_heading) in enumerate(
+        zip(found, required, strict=True)
+    ):
+        if normalize_heading(writer_heading) == normalize_heading(required_heading):
+            continue
+        if index == slot and _is_reference_heading(writer_heading, spec, config):
+            continue
+        return False
+    return True
+
+
+def _structure_mismatch(
+    spec: DocSpec, outline: Outline, config: AppConfig
+) -> str | None:
     """Correction text when the outline's headings differ from ``spec.structure``.
 
     The headings must be *equal* to the required ones, in order, under the
     structure gate's normalization (case, whitespace, accents and leading
-    numbering ignored). Returns ``None`` when they match or no structure is
-    required.
+    numbering ignored); the required reference-list section also accepts any
+    recognized reference-list name (:func:`_outline_follows_structure`).
+    Returns ``None`` when they match or no structure is required.
     """
     if not spec.structure:
         return None
     required = [section.heading for section in spec.structure]
     found = [section.heading for section in outline.sections]
-    if list(map(normalize_heading, found)) == list(map(normalize_heading, required)):
+    if _outline_follows_structure(required, found, spec, config):
         return None
     return (
         "Your previous outline's sections did not match the required structure.\n\n"
@@ -760,7 +822,9 @@ def _with_required_headings(spec: DocSpec, outline: Outline) -> Outline:
     accents and numbering — so the Writer's variant ("METODOLOGIA",
     "1. Introduction") is replaced by the required heading as written
     ("Metodología", "Introduction"); the Writer's points and word targets are
-    kept. The reference section therefore carries its exact required heading.
+    kept. The reference section therefore carries its exact required heading,
+    also when the Writer named it differently ("References" for a required
+    "Referencias").
     """
     return Outline(
         sections=[
@@ -810,16 +874,29 @@ def _free_reference_section(
     return Outline(sections=[*body_sections, reheaded])
 
 
+def _fallback_section_heading(spec: DocSpec) -> str:
+    """The language-derived heading of the single fallback section.
+
+    Spanish (:func:`_is_spanish`, the detection the reference heading uses) →
+    :data:`FALLBACK_SECTION_HEADING_ES`; any other language →
+    :data:`FALLBACK_SECTION_HEADING`.
+    """
+    if _is_spanish(spec.language):
+        return FALLBACK_SECTION_HEADING_ES
+    return FALLBACK_SECTION_HEADING
+
+
 def _fallback_outline(spec: DocSpec) -> Outline:
     """Single-section outline used when no outline could be parsed at all.
 
-    A paper's single section is headed :data:`FALLBACK_SECTION_HEADING` — never
+    A paper's single section is headed by :func:`_fallback_section_heading`
+    ("Desarrollo" for a Spanish document, "Main text" otherwise) — never
     ``spec.title``, which already heads the document. A thesis chapter uses its
-    chapter title (falling back to the same constant if it has no text).
+    chapter title (falling back to the same heading if it has no text).
     """
-    heading = FALLBACK_SECTION_HEADING
+    heading = _fallback_section_heading(spec)
     if spec.docType == "thesis-chapter" and spec.chapter is not None:
-        heading = plain_heading(spec.chapter.title) or FALLBACK_SECTION_HEADING
+        heading = plain_heading(spec.chapter.title) or heading
     return Outline(
         sections=[
             OutlineSection(
@@ -1234,7 +1311,9 @@ async def _plan_outline(run: _CreateRun) -> Outline:
     the mismatch is fed back and the outline re-requested, at most
     ``config.max_outline_retries`` extra times; after that — or if no outline
     parses at all — the controller substitutes the required headings itself.
-    A matching outline is re-headed with the spec's exact headings. Without a
+    A matching outline is re-headed with the spec's exact headings (the
+    required reference-list section is matched by any reference-list name, so
+    it never costs a retry). Without a
     required structure, a Writer-planned reference section is reduced to one,
     re-headed (``REFERENCES_HEADING`` > ``spec.language``) and moved last
     (:func:`_free_reference_section`), and an unparseable outline falls back
@@ -1257,7 +1336,7 @@ async def _plan_outline(run: _CreateRun) -> Outline:
         if parsed is None:
             break
         last = parsed
-        correction = _structure_mismatch(spec, last)
+        correction = _structure_mismatch(spec, last, run.config)
         if correction is None:
             if spec.structure:
                 return _with_required_headings(spec, last)
